@@ -1,0 +1,645 @@
+openapi: 3.0.3
+info:
+  title: LaserFlow API
+  version: 1.0.0
+  description: |
+    Especificação REST para o backend da aplicação LaserFlow, derivada dos Épicos #1, #2, #3 e #4
+    e das User Stories associadas.
+
+    Principais regras de negócio modeladas:
+    - Usuários possuem perfil `medico`, `secretaria` ou `administrador`.
+    - Paciente nasce com status `indicada`.
+    - Ao cadastrar uma paciente, o sistema cria automaticamente 3 sessões com status `pendente_agendamento`.
+    - Sessões `pre_agendada`, `confirmada` e `concluida` exigem data.
+    - Sessão `remarcar` só pode vir de `pre_agendada` ou `confirmada` e limpa a data automaticamente.
+    - Paciente vai para `em_tratamento` quando houver 1 ou 2 sessões concluídas.
+    - Paciente vai para `tratamento_concluido` quando houver 3 sessões concluídas.
+    - Ao marcar paciente como `desistente`, sessões não concluídas são canceladas automaticamente.
+servers:
+  - url: http://localhost:8080/api
+    description: Ambiente local
+tags:
+  - name: Auth
+  - name: Users
+  - name: Patients
+  - name: Sessions
+security:
+  - bearerAuth: []
+paths:
+  /auth/login:
+    post:
+      tags:
+        - Auth
+      summary: Autentica um usuário
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Login realizado com sucesso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+
+  /auth/me:
+    get:
+      tags:
+        - Auth
+      summary: Retorna o usuário autenticado
+      responses:
+        '200':
+          description: Usuário autenticado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/UnauthorizedError'
+
+  /users:
+    post:
+      tags:
+        - Users
+      summary: Cadastra um novo usuário
+      description: Disponível para perfil `administrador`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserRequest'
+      responses:
+        '201':
+          description: Usuário criado com sucesso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '409':
+          description: Login já cadastrado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    get:
+      tags:
+        - Users
+      summary: Lista usuários cadastrados
+      description: Disponível para perfil `administrador`.
+      responses:
+        '200':
+          description: Lista de usuários
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/User'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+
+  /patients:
+    post:
+      tags:
+        - Patients
+      summary: Cadastra uma paciente indicada
+      description: |
+        Disponível para perfil `medico`.
+        Ao criar a paciente, o sistema deve:
+        - definir status inicial `indicada`
+        - criar automaticamente 3 sessões em `pendente_agendamento`
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePatientRequest'
+      responses:
+        '201':
+          description: Paciente criada com as três sessões iniciais
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PatientDetails'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+    get:
+      tags:
+        - Patients
+      summary: Lista pacientes
+      description: Disponível para perfil `secretaria`.
+      parameters:
+        - name: status
+          in: query
+          description: Filtra pacientes por status
+          schema:
+            $ref: '#/components/schemas/PatientStatus'
+        - name: nome
+          in: query
+          description: Filtra por nome da paciente
+          schema:
+            type: string
+        - name: telefone
+          in: query
+          description: Filtra por telefone
+          schema:
+            type: string
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: size
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: Lista paginada de pacientes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedPatients'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+
+  /patients/{patientId}:
+    get:
+      tags:
+        - Patients
+      summary: Obtém detalhes de uma paciente
+      description: Retorna dados principais e histórico das três sessões.
+      parameters:
+        - $ref: '#/components/parameters/PatientId'
+      responses:
+        '200':
+          description: Detalhes da paciente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PatientDetails'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+
+  /patients/{patientId}/desistance:
+    post:
+      tags:
+        - Patients
+      summary: Registra a desistência da paciente
+      description: |
+        Disponível para perfil `secretaria`.
+        Ao executar a operação:
+        - a paciente passa para `desistente`
+        - toda sessão não concluída passa automaticamente para `cancelada`
+      parameters:
+        - $ref: '#/components/parameters/PatientId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterDesistanceRequest'
+      responses:
+        '200':
+          description: Desistência registrada com sucesso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PatientDetails'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          description: Operação inválida para o estado atual da paciente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /patients/{patientId}/sessions:
+    get:
+      tags:
+        - Sessions
+      summary: Lista as sessões de uma paciente
+      parameters:
+        - $ref: '#/components/parameters/PatientId'
+      responses:
+        '200':
+          description: Sessões vinculadas à paciente
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Session'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+
+  /sessions/{sessionId}:
+    get:
+      tags:
+        - Sessions
+      summary: Obtém detalhes de uma sessão
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      responses:
+        '200':
+          description: Detalhes da sessão
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+
+  /sessions/{sessionId}/status:
+    patch:
+      tags:
+        - Sessions
+      summary: Atualiza o status operacional de uma sessão
+      description: |
+        Disponível para perfil `secretaria`.
+
+        Transições suportadas:
+        - `pendente_agendamento` -> `pre_agendada` ou `confirmada`
+        - `pre_agendada` -> `confirmada`, `remarcar` ou `concluida`
+        - `confirmada` -> `remarcar` ou `concluida`
+        - `remarcar` -> `pre_agendada` ou `confirmada`
+
+        Regras:
+        - `pre_agendada`, `confirmada` e `concluida` exigem `scheduledAt`
+        - `remarcar` remove a data automaticamente
+        - `cancelada` é reservado ao sistema e não pode ser definido manualmente
+      parameters:
+        - $ref: '#/components/parameters/SessionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSessionStatusRequest'
+      responses:
+        '200':
+          description: Sessão atualizada com sucesso
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/ForbiddenError'
+        '404':
+          $ref: '#/components/responses/NotFoundError'
+        '409':
+          description: Transição de status inválida
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    PatientId:
+      name: patientId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    SessionId:
+      name: sessionId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    ValidationError:
+      description: Dados inválidos
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ValidationError'
+    UnauthorizedError:
+      description: Usuário não autenticado
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ForbiddenError:
+      description: Usuário sem permissão para executar a operação
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFoundError:
+      description: Recurso não encontrado
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    UserRole:
+      type: string
+      enum:
+        - administrador
+        - medico
+        - secretaria
+
+    PatientStatus:
+      type: string
+      enum:
+        - indicada
+        - em_tratamento
+        - tratamento_concluido
+        - desistente
+
+    SessionStatus:
+      type: string
+      enum:
+        - pendente_agendamento
+        - pre_agendada
+        - confirmada
+        - remarcar
+        - concluida
+        - cancelada
+
+    User:
+      type: object
+      required:
+        - id
+        - nome
+        - login
+        - perfil
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        nome:
+          type: string
+        login:
+          type: string
+        perfil:
+          $ref: '#/components/schemas/UserRole'
+        createdAt:
+          type: string
+          format: date-time
+
+    CreateUserRequest:
+      type: object
+      required:
+        - nome
+        - login
+        - senha
+        - perfil
+      properties:
+        nome:
+          type: string
+          minLength: 3
+          maxLength: 120
+        login:
+          type: string
+          minLength: 3
+          maxLength: 60
+        senha:
+          type: string
+          minLength: 8
+          maxLength: 255
+          format: password
+        perfil:
+          $ref: '#/components/schemas/UserRole'
+
+    LoginRequest:
+      type: object
+      required:
+        - login
+        - senha
+      properties:
+        login:
+          type: string
+        senha:
+          type: string
+          format: password
+
+    AuthResponse:
+      type: object
+      required:
+        - accessToken
+        - tokenType
+        - expiresIn
+        - user
+      properties:
+        accessToken:
+          type: string
+        tokenType:
+          type: string
+          example: Bearer
+        expiresIn:
+          type: integer
+          example: 3600
+        user:
+          $ref: '#/components/schemas/User'
+
+    Patient:
+      type: object
+      required:
+        - id
+        - nome
+        - telefone
+        - motivoIndicacao
+        - status
+        - indicadaPor
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        nome:
+          type: string
+        telefone:
+          type: string
+        motivoIndicacao:
+          type: string
+        status:
+          $ref: '#/components/schemas/PatientStatus'
+        indicadaPor:
+          type: string
+          format: uuid
+          description: ID do médico que indicou a paciente
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    PatientDetails:
+      allOf:
+        - $ref: '#/components/schemas/Patient'
+        - type: object
+          required:
+            - sessions
+          properties:
+            sessions:
+              type: array
+              minItems: 3
+              items:
+                $ref: '#/components/schemas/Session'
+
+    CreatePatientRequest:
+      type: object
+      required:
+        - nome
+        - telefone
+        - motivoIndicacao
+      properties:
+        nome:
+          type: string
+          minLength: 3
+          maxLength: 120
+        telefone:
+          type: string
+          minLength: 8
+          maxLength: 20
+        motivoIndicacao:
+          type: string
+          minLength: 3
+          maxLength: 500
+
+    RegisterDesistanceRequest:
+      type: object
+      properties:
+        motivo:
+          type: string
+          maxLength: 500
+
+    Session:
+      type: object
+      required:
+        - id
+        - patientId
+        - ordem
+        - status
+        - createdAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        patientId:
+          type: string
+          format: uuid
+        ordem:
+          type: integer
+          minimum: 1
+          maximum: 3
+        status:
+          $ref: '#/components/schemas/SessionStatus'
+        scheduledAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    UpdateSessionStatusRequest:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - pre_agendada
+            - confirmada
+            - remarcar
+            - concluida
+        scheduledAt:
+          type: string
+          format: date-time
+          nullable: true
+      example:
+        status: confirmada
+        scheduledAt: '2026-05-02T14:00:00Z'
+
+    PaginatedPatients:
+      type: object
+      required:
+        - items
+        - page
+        - size
+        - total
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Patient'
+        page:
+          type: integer
+        size:
+          type: integer
+        total:
+          type: integer
+
+    Error:
+      type: object
+      required:
+        - message
+      properties:
+        message:
+          type: string
+        code:
+          type: string
+        details:
+          type: array
+          items:
+            type: string
+
+    ValidationError:
+      allOf:
+        - $ref: '#/components/schemas/Error'
+        - type: object
+          properties:
+            fieldErrors:
+              type: array
+              items:
+                type: object
+                required:
+                  - field
+                  - message
+                properties:
+                  field:
+                    type: string
+                  message:
+                    type: string
